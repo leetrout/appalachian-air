@@ -1,3 +1,7 @@
 *.csv
 .venv
 __pycache__
+
+# FAA CIFP source data — provided locally for parsing, not committed
+CIFP_260709/
+FAACIFP18
