@@ -1,55 +1,7 @@
 import argparse
-import math
-from os.path import expanduser
-import geopandas as gpd
 import pandas as pd
-import rasterio
-from shapely.geometry import Point
 
-# appalachia_polygon = read_appalachia_polygon()
-appalachia_polygon = gpd.read_file('app_service_area.kml').geometry.iloc[0]
-
-
-def get_surrounding_elevation(lon: float, lat: float, radius_km: float, step_km: float = 1.0, dem=None):
-    """Return elevation samples (in feet) within ``radius_km`` around a point.
-
-    The implementation is adapted from ``filter_elev.py`` but made standalone and
-    accepts an open ``rasterio`` dataset to avoid the side-effects of importing
-    that module directly.
-    """
-
-    # Lazily open the DEM if not supplied
-    _close_after = False
-    if dem is None:
-        dem = rasterio.open(expanduser("~/Documents/mosaic/merged_dem.tif"))
-        _close_after = True
-
-    # Conversion factors (approximate)
-    lat_deg_per_km = 1.0 / 110.574
-    lon_deg_per_km = 1.0 / (111.320 * math.cos(math.radians(lat)))
-
-    # Build offsets grid
-    num_steps = int(math.ceil(radius_km / step_km))
-    offset_km_values = [i * step_km for i in range(-num_steps, num_steps + 1)]
-
-    points = []
-    for dy_km in offset_km_values:
-        lat_offset = dy_km * lat_deg_per_km
-        for dx_km in offset_km_values:
-            lon_offset = dx_km * lon_deg_per_km
-            points.append((lon + lon_offset, lat + lat_offset))
-
-    elevations_m = [value[0] for value in dem.sample(points)]
-    elevations_ft = [elev * 3.28084 for elev in elevations_m]
-
-    if _close_after:
-        dem.close()
-
-    return elevations_ft
-
-def is_in_appalachia(lon: float, lat: float):
-    """Check if a point is in Appalachia."""
-    return Point(lon, lat).within(appalachia_polygon)
+from terrain import get_surrounding_elevation, is_in_appalachia, open_dem
 
 
 def inspect_airport(airport_id: str, radius_km: float, step_km: float):
@@ -70,7 +22,7 @@ def inspect_airport(airport_id: str, radius_km: float, step_km: float):
         raise SystemExit(f"Airport {airport_id} is not in Appalachia")
 
     # Open DEM once and reuse for sampling
-    with rasterio.open(expanduser("~/Documents/mosaic/merged_dem.tif")) as dem:
+    with open_dem() as dem:
         surrounding_elevs = get_surrounding_elevation(lon, lat, radius_km=radius_km, step_km=step_km, dem=dem)
 
     max_elev = max(surrounding_elevs)
