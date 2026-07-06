@@ -39,6 +39,26 @@ a DEM (digital elevation model) mosaic to reason about terrain around airports a
   Source: https://www.faa.gov/air_traffic/flight_info/aeronav/digital_products/cifp/download/ .
   Field layouts: the CIFP Readme
   (https://aeronav.faa.gov/Upload_313-d/cifp/CIFP%20Readme.pdf). Updated every 28 days.
+  **Not committed** (gitignored). Locate it via `--cifp PATH`, the `APPYAIR_CIFP`
+  env var, or `./FAACIFP18` / `./CIFP_260709/FAACIFP18`. The DEM path is likewise
+  overridable via `APPYAIR_DEM`.
+  - **`tool/arinc424_offsets.md` is the source of truth for column offsets** —
+    verified against real KAVL records (final course 167°, threshold elev 2164 ft,
+    3.00° glidepath, FAF/MAP in col 43). Trust it over any offset hypothesis, and
+    update it if you re-verify against a new cycle. Key structural gotcha: airport
+    (`P`) records put the subsection in col 13, but enroute (`E`) and navaid (`D`)
+    records put it in col 6; airport-scoped idents (`RW17`, terminal waypoints) are
+    **not** nationally unique, so the coordinate index is keyed by airport.
+
+## ILS analysis modules
+
+- `tool/cifp.py` — CIFP parser (Approach → Transition → Leg + coordinate index,
+  optional SQLite emit). Everything below depends on it.
+- `tool/approach_terrain.py` — terrain axis (FAF→threshold glidepath-corridor DEM
+  clearance). `tool/complexity.py` — procedural axis (coded-path intricacy, 0-100,
+  robust-scaled over the whole national CIFP). Keep the two axes separate.
+- `is_ils` = `proc_ident.startswith("I")`. Glidepath angle comes from the MAP
+  leg's vertical-angle field (col 103-106), default 3.0°.
 
 ## Working rules
 
