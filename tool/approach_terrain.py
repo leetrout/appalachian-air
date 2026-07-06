@@ -39,6 +39,10 @@ import terrain
 FT_PER_NM = terrain.FT_PER_NM  # 6076.12
 DEFAULT_GS_ANGLE = 3.0
 LOW_CLEARANCE_FT = 500.0        # flag threshold for min glidepath clearance
+# Within this distance of the threshold the glidepath is only ~TCH above the
+# field, so tiny clearances are normal (you are landing). Judge intruding terrain
+# beyond it; the flare zone is excluded from the min-clearance flag.
+NEAR_THRESHOLD_NM = 1.0
 
 
 # --------------------------------------------------------------------------- #
@@ -66,12 +70,17 @@ def score_corridor(
     thr_elev_ft: float,
     tch_ft: float,
     gs_angle_deg: float,
+    near_threshold_nm: float = NEAR_THRESHOLD_NM,
 ) -> dict:
     """Score a sampled FAF->threshold corridor.
 
     ``samples`` is ``[(lon, lat, terrain_ft), ...]``; here ``terrain_ft`` is the
-    representative (max cross-track) terrain at each along-track station. Returns
-    the component breakdown alongside the composite ``min_clearance_ft``.
+    representative (max cross-track) terrain at each along-track station.
+    ``min_clearance_ft`` (and its low-clearance flag) is measured **beyond**
+    ``near_threshold_nm`` so the normal near-zero clearance of the flare zone
+    doesn't swamp the terrain-intrusion signal. ``max_terrain_ft`` /
+    ``terrain_rise_ft`` are taken over the whole corridor. Returns the component
+    breakdown alongside the composite ``min_clearance_ft``.
     """
     min_clear = math.inf
     min_clear_at_nm = None
@@ -79,22 +88,25 @@ def score_corridor(
     for lon, lat, terr in samples:
         if terr is None or not math.isfinite(terr):
             continue
+        if terr > max_terrain:
+            max_terrain = terr
         d_nm = haversine_nm(lat, lon, thr_lat, thr_lon)
+        if d_nm < near_threshold_nm:
+            continue
         gp = glidepath_msl(d_nm, thr_elev_ft, tch_ft, gs_angle_deg)
         clear = gp - terr
         if clear < min_clear:
             min_clear, min_clear_at_nm = clear, d_nm
-        if terr > max_terrain:
-            max_terrain = terr
-    if not math.isfinite(min_clear):
+    if max_terrain == -math.inf:
         return {"scored": False}
+    scored_clear = math.isfinite(min_clear)
     return {
         "scored": True,
-        "min_clearance_ft": min_clear,
+        "min_clearance_ft": min_clear if scored_clear else None,
         "min_clearance_at_nm": min_clear_at_nm,
         "max_terrain_ft": max_terrain,
         "terrain_rise_ft": max_terrain - thr_elev_ft,
-        "low_clearance": min_clear < LOW_CLEARANCE_FT,
+        "low_clearance": bool(scored_clear and min_clear < LOW_CLEARANCE_FT),
     }
 
 
@@ -215,7 +227,9 @@ def run_list(cifp_model, dem, out_path, region_only=True, cross_radius_km=1.0,
         res["field_is_mountain"] = a.airport_icao in mountain
         rows.append(res)
 
-    rows.sort(key=lambda r: r["min_clearance_ft"])
+    rows.sort(key=lambda r: (r["min_clearance_ft"] is None,
+                             r["min_clearance_ft"] if r["min_clearance_ft"] is not None
+                             else math.inf))
     with open(out_path, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, extrasaction="ignore")
         w.writeheader()
@@ -224,9 +238,12 @@ def run_list(cifp_model, dem, out_path, region_only=True, cross_radius_km=1.0,
     print(f"Wrote {out_path}: {len(rows)} ILS approaches "
           f"(skipped {skipped_region} out-of-region, {skipped_incomplete} incomplete)")
     if rows:
-        print("\nTightest corridors (lowest min glidepath clearance):")
+        print("\nTightest corridors (lowest min glidepath clearance beyond "
+              f"{NEAR_THRESHOLD_NM:.0f} NM):")
         for r in rows[:10]:
-            print(f"  {r['airport']} {r['proc_ident']:5} min_clear={r['min_clearance_ft']:6.0f}ft "
+            mc = ("   n/a" if r["min_clearance_ft"] is None
+                  else f"{r['min_clearance_ft']:6.0f}")
+            print(f"  {r['airport']} {r['proc_ident']:5} min_clear={mc}ft "
                   f"terrain_rise={r['terrain_rise_ft']:5.0f}ft  {r['name']}")
 
 
@@ -254,8 +271,10 @@ def run_airport(cifp_model, dem, airport, cross_radius_km=1.0, step_nm=0.25):
             f"  Final course / length: {res['final_course']}deg / {res['final_len_nm']:.2f} NM\n"
             f"  Threshold elevation  : {res['thr_elev_ft']:.0f} ft  "
             f"(TCH {res['tch_ft']:.0f} ft, glidepath {res['gs_angle_deg']:.2f}deg)\n"
-            f"  Min glidepath clearance : {res['min_clearance_ft']:.0f} ft "
-            f"(at {res['min_clearance_at_nm']:.1f} NM from threshold)\n"
+            f"  Min glidepath clearance : "
+            + (f"{res['min_clearance_ft']:.0f} ft "
+               f"(at {res['min_clearance_at_nm']:.1f} NM from threshold)"
+               if res['min_clearance_ft'] is not None else "n/a") + "\n"
             f"  Max corridor terrain    : {res['max_terrain_ft']:.0f} ft "
             f"(rise {res['terrain_rise_ft']:.0f} ft above threshold)\n"
             f"  Low-clearance flag      : {res['low_clearance']}\n"
